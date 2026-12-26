@@ -161,24 +161,69 @@ def _extract_transcript_text_for_segment(
     transcript_lines: List[Dict[str, str]],
     start_time: str,
     end_time: str,
+    tolerance_seconds: int = SEGMENT_SNAP_TOLERANCE_SECONDS,
 ) -> Optional[str]:
-    for start_index, line in enumerate(transcript_lines):
-        if line["start_time"] != start_time:
-            continue
+    """Extract transcript text for a segment.
 
-        collected_parts = [line["text"]] if line["text"] else []
-        if line["end_time"] == end_time:
-            return " ".join(part for part in collected_parts if part).strip()
-
-        for next_line in transcript_lines[start_index + 1 :]:
-            if next_line["text"]:
-                collected_parts.append(next_line["text"])
-            if next_line["end_time"] == end_time:
-                return " ".join(part for part in collected_parts if part).strip()
-
+    First tries nearest-boundary matching within ``tolerance_seconds``. If the
+    model picked timestamps inside a long transcript line (so boundaries are
+    further than ``tolerance_seconds`` away), falls back to all transcript
+    lines overlapping ``[target_start, target_end]``.
+    """
+    try:
+        target_start = _parse_transcript_timestamp_seconds(start_time)
+        target_end = _parse_transcript_timestamp_seconds(end_time)
+    except (ValueError, KeyError):
         return None
 
-    return None
+    if not transcript_lines or target_end <= target_start:
+        return None
+
+    # 1. Nearest-boundary match
+    best_start_idx: Optional[int] = None
+    best_start_diff = float("inf")
+    for i, line in enumerate(transcript_lines):
+        try:
+            diff = abs(line["start_seconds"] - target_start)
+        except (KeyError, TypeError):
+            continue
+        if diff < best_start_diff:
+            best_start_diff = diff
+            best_start_idx = i
+
+    if best_start_idx is not None and best_start_diff <= tolerance_seconds:
+        best_end_idx: Optional[int] = None
+        best_end_diff = float("inf")
+        for j, line in enumerate(transcript_lines[best_start_idx:], start=best_start_idx):
+            try:
+                diff = abs(line["end_seconds"] - target_end)
+            except (KeyError, TypeError):
+                continue
+            if diff < best_end_diff:
+                best_end_diff = diff
+                best_end_idx = j
+            if line["end_seconds"] > target_end + tolerance_seconds:
+                break
+
+        if best_end_idx is not None and best_end_diff <= tolerance_seconds:
+            final_parts = [
+                line["text"]
+                for line in transcript_lines[best_start_idx : best_end_idx + 1]
+                if line.get("text")
+            ]
+            joined = " ".join(final_parts).strip()
+            if joined:
+                return joined
+
+    # 2. Fallback: any transcript lines overlapping [target_start, target_end]
+    overlapping_parts = [
+        line["text"]
+        for line in transcript_lines
+        if line.get("text")
+        and line.get("end_seconds", 0) > target_start
+        and line.get("start_seconds", 0) < target_end
+    ]
+    return " ".join(overlapping_parts).strip() or None
 
 
 class ViralityAnalysis(BaseModel):

@@ -874,6 +874,16 @@ def _resolve_source_captions(
     action = plan_caption_action(found, cropped, duration, cut=cut)
     if action == "suppress" and keep_ours:
         action = "avoid"
+    # When no word-level timestamps are available (e.g. youtube_captions provider)
+    # there is nothing to render as replacement captions, so painting the source
+    # captions out would leave a blurred band with no text.  Downgrade to "avoid"
+    # so the original captions show through instead of being obscured.
+    if action == "mask" and not clip_words:
+        logger.info(
+            "Skipping source-caption mask: no word timestamps available "
+            "(youtube_captions?); original captions will show through"
+        )
+        action = "avoid"
     if action == "mask":
         # A streamer's or a reactor's camera sits in this same frame: the paint goes around it, never over the face.
         cameras = [tuple(box) for box in plan_report.get("camera_boxes") or ()] if kind is not None else []
